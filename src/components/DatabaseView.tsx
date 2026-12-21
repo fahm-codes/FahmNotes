@@ -1,3 +1,4 @@
+import { getEffectiveTags } from '../core/markdown';
 import type { Note, TaskStatus } from '../core/types';
 
 interface DatabaseViewProps {
@@ -28,60 +29,67 @@ export function DatabaseView({ notes, onOpenNote, onUpdateNote }: DatabaseViewPr
           </tr>
         </thead>
         <tbody>
-          {notes.map((note) => (
-            <tr key={note.id}>
-              <td>
-                <button className="db-title-btn" onClick={() => onOpenNote(note)}>
-                  {note.title || 'Untitled'}
-                </button>
-              </td>
-              <td>
-                <select
-                  className="db-select"
-                  value={note.status}
-                  onChange={(e) =>
-                    onUpdateNote({
-                      ...note,
-                      status: e.target.value as TaskStatus,
-                      updated: new Date().toISOString(),
-                    })
-                  }
-                >
-                  <option value="Todo">Todo</option>
-                  <option value="In Progress">In Progress</option>
-                  <option value="Done">Done</option>
-                  <option value="Backlog">Backlog</option>
-                </select>
-              </td>
-              <td>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                  {note.tags.length > 0 ? (
-                    note.tags.map((t) => (
-                      <span key={t} className="tag-chip">
-                        #{t}
-                      </span>
-                    ))
-                  ) : (
-                    <span style={{ color: 'var(--fg-muted)', fontSize: 12 }}>—</span>
-                  )}
-                </div>
-              </td>
-              <td>
-                <input
-                  className="db-date"
-                  type="date"
-                  value={note.dueDate}
-                  onChange={(e) =>
-                    onUpdateNote({
-                      ...note,
-                      dueDate: e.target.value,
-                      updated: new Date().toISOString(),
-                    })
-                  }
-                />
-              </td>
-            </tr>
-          ))}
+          {notes.map((note) => {
+            const tags = getEffectiveTags(note);
+            return (
+              <tr key={note.id}>
+                <td>
+                  <button className="db-title-btn" onClick={() => onOpenNote(note)}>
+                    {note.title || 'Untitled'}
+                  </button>
+                </td>
+                <td>
+                  <select
+                    className="db-select"
+                    value={note.status}
+                    onChange={(e) => {
+                      const now = new Date().toISOString();
+                      onUpdateNote({
+                        ...note,
+                        status: e.target.value as TaskStatus,
+                        updated: now,
+                        updatedAt: now,
+                      });
+                    }}
+                  >
+                    <option value="Todo">Todo</option>
+                    <option value="In Progress">In Progress</option>
+                    <option value="Done">Done</option>
+                    <option value="Backlog">Backlog</option>
+                  </select>
+                </td>
+                <td>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {tags.length > 0 ? (
+                      tags.map((t) => (
+                        <span key={t} className="tag-chip">
+                          #{t}
+                        </span>
+                      ))
+                    ) : (
+                      <span style={{ color: 'var(--fg-muted)', fontSize: 12 }}>—</span>
+                    )}
+                  </div>
+                </td>
+                <td>
+                  <input
+                    className="db-date"
+                    type="date"
+                    value={note.dueDate}
+                    onChange={(e) => {
+                      const now = new Date().toISOString();
+                      onUpdateNote({
+                        ...note,
+                        dueDate: e.target.value,
+                        updated: now,
+                        updatedAt: now,
+                      });
+                    }}
+                  />
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

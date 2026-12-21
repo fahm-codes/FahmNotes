@@ -14,15 +14,43 @@ export interface NoteAttachment {
 export interface Note {
   id: string;
   title: string;
+  parentId: string | null;
   notebook: string;
   tags: string[];
   body: string;
   created: string;
   updated: string;
+  updatedAt: string;
   pinned: boolean;
   status: TaskStatus;
   dueDate: string;
   attachments: NoteAttachment[];
+}
+
+export type BlockType =
+  | 'heading'
+  | 'paragraph'
+  | 'bullet'
+  | 'numbered'
+  | 'todo'
+  | 'quote'
+  | 'callout'
+  | 'code'
+  | 'divider'
+  | 'table'
+  | 'empty';
+
+export interface ParsedBlock {
+  type: BlockType;
+  lineIndex: number;
+  text: string;
+  level?: number; // heading 1-3
+  checked?: boolean; // todo
+  order?: number; // numbered list
+  lang?: string; // code block
+  calloutType?: string; // callout
+  headers?: string[]; // table
+  rows?: string[][]; // table
 }
 
 export interface SlashCommandItem {

@@ -4,6 +4,8 @@ import {
   CheckSquare,
   Columns,
   Eye,
+  FilePlus2,
+  FolderTree,
   ImagePlus,
   Link2,
   Mic,
@@ -13,17 +15,28 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import { computeBacklinks, SLASH_COMMANDS, toggleTodoAtLine } from '../core/markdown';
+import {
+  extractInlineTags,
+  getChildNotes,
+  parseBlocks,
+  SLASH_COMMANDS,
+  toggleTodoAtLine,
+  wouldCreateCycle,
+} from '../core/markdown';
 import { deleteAttachmentFile, loadAttachmentUrl } from '../core/storage';
 import type { Note, NoteAttachment, TaskStatus } from '../core/types';
 
 interface BlockEditorProps {
   note: Note;
   allNotes: Note[];
+  backlinks: Note[];
+  saveState: 'saved' | 'saving';
   onChange: (updated: Note) => void;
   onBack: () => void;
   onDelete: (note: Note) => void;
+  onOpenNoteById: (id: string) => void;
   onOpenNoteByTitle: (title: string) => void;
+  onCreateSubPage: (parent: Note) => void;
   onAttachImage: () => void;
   onStartVoice: () => void;
 }
@@ -33,10 +46,14 @@ type EditorMode = 'split' | 'edit' | 'preview';
 export function BlockEditor({
   note,
   allNotes,
+  backlinks,
+  saveState,
   onChange,
   onBack,
   onDelete,
+  onOpenNoteById,
   onOpenNoteByTitle,
+  onCreateSubPage,
   onAttachImage,
   onStartVoice,
 }: BlockEditorProps) {
@@ -51,7 +68,19 @@ export function BlockEditor({
   const [attUrls, setAttUrls] = useState<Record<string, string>>({});
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const backlinks = useMemo(() => computeBacklinks(note, allNotes), [note, allNotes]);
+  const inlineTags = useMemo(
+    () => extractInlineTags(note.body).filter((t) => !note.tags.map((x) => x.toLowerCase()).includes(t)),
+    [note.body, note.tags]
+  );
+
+  const childPages = useMemo(() => getChildNotes(allNotes, note.id), [allNotes, note.id]);
+
+  const parentCandidates = useMemo(
+    () => allNotes.filter((n) => n.id !== note.id && !wouldCreateCycle(allNotes, note.id, n.id)),
+    [allNotes, note.id]
+  );
+
+  const parsedBlocks = useMemo(() => parseBlocks(note.body), [note.body]);
 
   const filteredSlash = useMemo(() => {
     if (slashQuery === null) return [];
@@ -92,7 +121,8 @@ export function BlockEditor({
   }, [note.attachments]);
 
   const updateField = <K extends keyof Note>(key: K, value: Note[K]) => {
-    onChange({ ...note, [key]: value, updated: new Date().toISOString() });
+    const now = new Date().toISOString();
+    onChange({ ...note, [key]: value, updated: now, updatedAt: now });
   };
 
   const detectTriggers = (text: string, caret: number) => {
@@ -259,151 +289,85 @@ export function BlockEditor({
     });
   };
 
-  const renderMarkdown = () => {
-    const lines = note.body.split('\n');
-    const blocks: React.ReactNode[] = [];
-    let i = 0;
-
-    while (i < lines.length) {
-      const line = lines[i];
-
-      // Fenced code block
-      if (line.trim().startsWith('```')) {
-        const lang = line.trim().slice(3).trim() || 'code';
-        const codeLines: string[] = [];
-        i++;
-        while (i < lines.length && !lines[i].trim().startsWith('```')) {
-          codeLines.push(lines[i]);
-          i++;
-        }
-        blocks.push(
-          <div key={`code-${i}`} className="code-block">
-            <div className="code-lang">{lang}</div>
-            <pre style={{ margin: 0 }}>{codeLines.join('\n')}</pre>
-          </div>
-        );
-        i++;
-        continue;
-      }
-
-      // Markdown table
-      if (line.trim().startsWith('|') && i + 1 < lines.length && /^\|[\s:|-]+\|/.test(lines[i + 1].trim())) {
-        const headers = line
-          .trim()
-          .split('|')
-          .slice(1, -1)
-          .map((c) => c.trim());
-        i += 2;
-        const rows: string[][] = [];
-        while (i < lines.length && lines[i].trim().startsWith('|')) {
-          rows.push(
-            lines[i]
-              .trim()
-              .split('|')
-              .slice(1, -1)
-              .map((c) => c.trim())
+  const renderMarkdown = () =>
+    parsedBlocks.map((block, idx) => {
+      const k = `${block.type}-${block.lineIndex}-${idx}`;
+      switch (block.type) {
+        case 'code':
+          return (
+            <div key={k} className="code-block">
+              <div className="code-lang">{block.lang || 'code'}</div>
+              <pre style={{ margin: 0 }}>{block.text}</pre>
+            </div>
           );
-          i++;
-        }
-        blocks.push(
-          <div key={`tbl-${i}`} className="md-table-wrap">
-            <table className="md-table">
-              <thead>
-                <tr>
-                  {headers.map((h, hi) => (
-                    <th key={hi}>{renderInline(h, `th-${i}-${hi}`)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, ri) => (
-                  <tr key={ri}>
-                    {r.map((cell, ci) => (
-                      <td key={ci}>{renderInline(cell, `td-${i}-${ri}-${ci}`)}</td>
+        case 'table':
+          return (
+            <div key={k} className="md-table-wrap">
+              <table className="md-table">
+                <thead>
+                  <tr>
+                    {(block.headers ?? []).map((h, hi) => (
+                      <th key={hi}>{renderInline(h, `${k}-th-${hi}`)}</th>
                     ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-        continue;
+                </thead>
+                <tbody>
+                  {(block.rows ?? []).map((r, ri) => (
+                    <tr key={ri}>
+                      {r.map((cell, ci) => (
+                        <td key={ci}>{renderInline(cell, `${k}-td-${ri}-${ci}`)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        case 'divider':
+          return <hr key={k} />;
+        case 'heading':
+          if (block.level === 1) return <h1 key={k}>{renderInline(block.text, k)}</h1>;
+          if (block.level === 2) return <h2 key={k}>{renderInline(block.text, k)}</h2>;
+          return <h3 key={k}>{renderInline(block.text, k)}</h3>;
+        case 'callout':
+          return (
+            <div key={k} className="callout-box">
+              <strong>{block.calloutType}:</strong> {renderInline(block.text, k)}
+            </div>
+          );
+        case 'quote':
+          return <blockquote key={k}>{renderInline(block.text, k)}</blockquote>;
+        case 'todo':
+          return (
+            <div
+              key={k}
+              className={`todo-row${block.checked ? ' done' : ''}`}
+              onClick={() => updateField('body', toggleTodoAtLine(note.body, block.lineIndex))}
+            >
+              {block.checked ? <CheckSquare size={16} /> : <Square size={16} />}
+              <span>{renderInline(block.text, k)}</span>
+            </div>
+          );
+        case 'bullet':
+          return (
+            <div key={k} style={{ display: 'flex', gap: 8, margin: '3px 0', paddingLeft: 6 }}>
+              <span style={{ color: 'var(--accent)' }}>•</span>
+              <span>{renderInline(block.text, k)}</span>
+            </div>
+          );
+        case 'numbered':
+          return (
+            <div key={k} style={{ display: 'flex', gap: 8, margin: '3px 0', paddingLeft: 6 }}>
+              <span style={{ color: 'var(--fg-muted)', minWidth: 18 }}>{block.order}.</span>
+              <span>{renderInline(block.text, k)}</span>
+            </div>
+          );
+        case 'empty':
+          return <div key={k} style={{ height: 8 }} />;
+        default:
+          return <p key={k}>{renderInline(block.text, k)}</p>;
       }
-
-      // Divider
-      if (/^---+$/.test(line.trim())) {
-        blocks.push(<hr key={`hr-${i}`} />);
-        i++;
-        continue;
-      }
-
-      // Headings
-      if (line.startsWith('### ')) {
-        blocks.push(<h3 key={`h3-${i}`}>{renderInline(line.slice(4), `h3-${i}`)}</h3>);
-        i++;
-        continue;
-      }
-      if (line.startsWith('## ')) {
-        blocks.push(<h2 key={`h2-${i}`}>{renderInline(line.slice(3), `h2-${i}`)}</h2>);
-        i++;
-        continue;
-      }
-      if (line.startsWith('# ')) {
-        blocks.push(<h1 key={`h1-${i}`}>{renderInline(line.slice(2), `h1-${i}`)}</h1>);
-        i++;
-        continue;
-      }
-
-      // Callout
-      const callout = line.match(/^>\s*\[!([A-Z]+)\]\s*(.*)$/);
-      if (callout) {
-        blocks.push(
-          <div key={`co-${i}`} className="callout-box">
-            <strong>{callout[1]}:</strong> {renderInline(callout[2], `co-${i}`)}
-          </div>
-        );
-        i++;
-        continue;
-      }
-
-      // Quote
-      if (line.startsWith('> ')) {
-        blocks.push(<blockquote key={`q-${i}`}>{renderInline(line.slice(2), `q-${i}`)}</blockquote>);
-        i++;
-        continue;
-      }
-
-      // Checkbox / todo
-      const todoMatch = line.match(/^(\s*[-*]\s+)\[([ xX])\]\s*(.*)$/);
-      if (todoMatch) {
-        const done = todoMatch[2].toLowerCase() === 'x';
-        const lineIdx = i;
-        blocks.push(
-          <div
-            key={`td-${i}`}
-            className={`todo-row${done ? ' done' : ''}`}
-            onClick={() => updateField('body', toggleTodoAtLine(note.body, lineIdx))}
-          >
-            {done ? <CheckSquare size={16} /> : <Square size={16} />}
-            <span>{renderInline(todoMatch[3], `todo-${i}`)}</span>
-          </div>
-        );
-        i++;
-        continue;
-      }
-
-      if (!line.trim()) {
-        blocks.push(<div key={`sp-${i}`} style={{ height: 8 }} />);
-        i++;
-        continue;
-      }
-
-      blocks.push(<p key={`p-${i}`}>{renderInline(line, `p-${i}`)}</p>);
-      i++;
-    }
-
-    return blocks;
-  };
+    });
 
   return (
     <div className="editor-shell">
@@ -418,8 +382,23 @@ export function BlockEditor({
           onChange={(e) => updateField('notebook', e.target.value)}
           placeholder="Notebook"
           title="Notebook"
-          style={{ width: 130 }}
+          style={{ width: 125 }}
         />
+
+        <select
+          className="db-select"
+          value={note.parentId ?? ''}
+          onChange={(e) => updateField('parentId', e.target.value || null)}
+          title="Parent page (nested hierarchy)"
+          style={{ maxWidth: 150 }}
+        >
+          <option value="">Root page</option>
+          {parentCandidates.map((p) => (
+            <option key={p.id} value={p.id}>
+              ↳ {p.title || 'Untitled'}
+            </option>
+          ))}
+        </select>
 
         <select
           className="db-select"
@@ -440,6 +419,10 @@ export function BlockEditor({
           onChange={(e) => updateField('dueDate', e.target.value)}
           title="Due date"
         />
+
+        <span style={{ fontSize: 11.5, color: 'var(--fg-muted)' }}>
+          {saveState === 'saving' ? 'Saving...' : 'Saved'}
+        </span>
 
         <div className="topbar-spacer" />
 
@@ -491,7 +474,7 @@ export function BlockEditor({
         </button>
       </div>
 
-      {/* Tags Row */}
+      {/* Tags Row (frontmatter + auto-extracted inline #tags) */}
       <div className="editor-meta-bar" style={{ marginBottom: 8 }}>
         {note.tags.map((tag) => (
           <button
@@ -502,6 +485,11 @@ export function BlockEditor({
           >
             #{tag} ×
           </button>
+        ))}
+        {inlineTags.map((tag) => (
+          <span key={`inline-${tag}`} className="tag-chip" title="Auto-extracted inline #tag">
+            #{tag}
+          </span>
         ))}
         <input
           className="meta-input"
@@ -630,7 +618,40 @@ export function BlockEditor({
         </div>
       )}
 
-      {/* Automatic Backlinks Section */}
+      {/* Nested Sub-Pages (parentId hierarchy) */}
+      <div className="backlinks-panel">
+        <div className="backlinks-title">
+          <FolderTree size={14} />
+          Sub-pages ({childPages.length})
+          <button
+            type="button"
+            className="tag-chip"
+            style={{ marginLeft: 'auto', textTransform: 'none', letterSpacing: 0 }}
+            onClick={() => onCreateSubPage(note)}
+          >
+            <FilePlus2 size={12} /> New Sub-page
+          </button>
+        </div>
+        {childPages.length === 0 ? (
+          <div style={{ fontSize: 12.5, color: 'var(--fg-muted)' }}>
+            No nested sub-pages under this note yet.
+          </div>
+        ) : (
+          <div className="backlinks-list">
+            {childPages.map((child) => (
+              <button
+                key={child.id}
+                className="backlink-chip"
+                onClick={() => onOpenNoteById(child.id)}
+              >
+                <span>{child.title || 'Untitled'}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Automatic Backlinks Section (O(1) Backlinks Index) */}
       <div className="backlinks-panel">
         <div className="backlinks-title">
           <Link2 size={14} />
@@ -646,7 +667,7 @@ export function BlockEditor({
               <button
                 key={bl.id}
                 className="backlink-chip"
-                onClick={() => onOpenNoteByTitle(bl.title)}
+                onClick={() => onOpenNoteById(bl.id)}
               >
                 <span>{bl.title}</span>
                 <span className="notebook-badge">{bl.notebook}</span>

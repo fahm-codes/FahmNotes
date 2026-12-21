@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bug,
+  FileText,
   Folder,
   Hash,
   LayoutGrid,
@@ -24,7 +25,13 @@ import { QuickCapture } from './components/QuickCapture';
 import { SettingsModal } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
 import { checkGitHubUpdate, cleanupOldApks, subscribeShakeToReport } from './core/bridge';
-import { generateNoteId, searchNotes } from './core/markdown';
+import {
+  buildBacklinksIndex,
+  generateNoteId,
+  getChildNotes,
+  getEffectiveTags,
+  searchNotes,
+} from './core/markdown';
 import {
   deleteNoteAndFiles,
   loadAllNotes,
@@ -42,6 +49,8 @@ type FilterMode =
   | { kind: 'notebook'; name: string }
   | { kind: 'tag'; name: string };
 
+const AUTOSAVE_DEBOUNCE_MS = 600;
+
 export function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -58,6 +67,7 @@ export function App() {
     byShake: false,
   });
   const [toast, setToast] = useState<string | null>(null);
+  const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
   const [isRecording, setIsRecording] = useState(false);
   const [recordingForNoteId, setRecordingForNoteId] = useState<string | null>(null);
 
@@ -65,12 +75,27 @@ export function App() {
   const pendingImageNoteIdRef = useRef<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const pendingSavesRef = useRef<Map<string, Note>>(new Map());
+  const saveTimerRef = useRef<number | null>(null);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
     }, 3200);
+  }, []);
+
+  // Flush any debounced note saves immediately (prevents data loss on close/switch)
+  const flushPendingSaves = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const batch = Array.from(pendingSavesRef.current.values());
+    if (batch.length === 0) return;
+    pendingSavesRef.current.clear();
+    await Promise.all(batch.map((n) => saveNote(n)));
+    setSaveState('saved');
   }, []);
 
   // Apply theme to root document
@@ -101,6 +126,23 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Flush debounced writes on tab hide / window close
+  useEffect(() => {
+    const onUnload = () => {
+      void flushPendingSaves();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') void flushPendingSaves();
+    };
+    window.addEventListener('beforeunload', onUnload);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      document.removeEventListener('visibilitychange', onVisibility);
+      void flushPendingSaves();
+    };
+  }, [flushPendingSaves]);
+
   // Shake-to-Report (3 shakes)
   useEffect(() => {
     return subscribeShakeToReport(settings.shakeToReport, () => {
@@ -120,12 +162,14 @@ export function App() {
   const tags = useMemo(() => {
     const counts = new Map<string, number>();
     for (const n of notes) {
-      for (const t of n.tags) {
+      for (const t of getEffectiveTags(n)) {
         counts.set(t, (counts.get(t) ?? 0) + 1);
       }
     }
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [notes]);
+
+  const backlinksIndex = useMemo(() => buildBacklinksIndex(notes), [notes]);
 
   const filteredNotes = useMemo(() => {
     let list = notes;
@@ -134,14 +178,14 @@ export function App() {
     } else if (filter.kind === 'notebook') {
       list = list.filter((n) => (n.notebook || 'Inbox') === filter.name);
     } else if (filter.kind === 'tag') {
-      list = list.filter((n) => n.tags.includes(filter.name));
+      list = list.filter((n) => getEffectiveTags(n).includes(filter.name));
     }
     if (searchQuery.trim()) {
       list = searchNotes(list, searchQuery);
     }
     return [...list].sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return b.updated.localeCompare(a.updated);
+      return (b.updatedAt || b.updated).localeCompare(a.updatedAt || a.updated);
     });
   }, [notes, filter, searchQuery]);
 
@@ -150,56 +194,118 @@ export function App() {
     [notes, selectedNoteId]
   );
 
-  const persistNote = useCallback(async (updated: Note) => {
+  const selectedBacklinks = useMemo(() => {
+    if (!selectedNote) return [];
+    const key = selectedNote.title.trim().toLowerCase();
+    return key ? backlinksIndex.get(key) ?? [] : [];
+  }, [backlinksIndex, selectedNote]);
+
+  // Immediate save (used for note creation, attachment attach, delete)
+  const persistNoteNow = useCallback(async (updated: Note) => {
+    pendingSavesRef.current.delete(updated.id);
     setNotes((prev) => {
       const exists = prev.some((n) => n.id === updated.id);
       return exists ? prev.map((n) => (n.id === updated.id ? updated : n)) : [updated, ...prev];
     });
     await saveNote(updated);
+    setSaveState('saved');
   }, []);
 
+  // Debounced auto-save (600ms) for smooth typing without manual save buttons
+  const schedulePersistNote = useCallback(
+    (updated: Note) => {
+      setNotes((prev) => {
+        const exists = prev.some((n) => n.id === updated.id);
+        return exists ? prev.map((n) => (n.id === updated.id ? updated : n)) : [updated, ...prev];
+      });
+      pendingSavesRef.current.set(updated.id, updated);
+      setSaveState('saving');
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        void flushPendingSaves();
+      }, AUTOSAVE_DEBOUNCE_MS);
+    },
+    [flushPendingSaves]
+  );
+
   const createNote = useCallback(
-    async (opts?: { title?: string; body?: string; tags?: string[]; notebook?: string }) => {
+    async (opts?: {
+      title?: string;
+      body?: string;
+      tags?: string[];
+      notebook?: string;
+      parentId?: string | null;
+    }) => {
+      await flushPendingSaves();
       const now = new Date().toISOString();
-      const nb =
-        opts?.notebook ?? (filter.kind === 'notebook' ? filter.name : 'Inbox');
+      const nb = opts?.notebook ?? (filter.kind === 'notebook' ? filter.name : 'Inbox');
       const title = opts?.title ?? 'Untitled Note';
       const newNote: Note = {
         id: generateNoteId(title),
         title,
+        parentId: opts?.parentId ?? null,
         notebook: nb,
         tags: opts?.tags ?? (filter.kind === 'tag' ? [filter.name] : []),
         body: opts?.body ?? '',
         created: now,
         updated: now,
+        updatedAt: now,
         pinned: false,
         status: 'Todo',
         dueDate: '',
         attachments: [],
       };
-      await persistNote(newNote);
+      await persistNoteNow(newNote);
       setSelectedNoteId(newNote.id);
       setActiveView('editor');
       return newNote;
     },
-    [filter, persistNote]
+    [filter, flushPendingSaves, persistNoteNow]
+  );
+
+  const handleOpenNoteById = useCallback(
+    async (id: string) => {
+      await flushPendingSaves();
+      setSelectedNoteId(id);
+      setActiveView('editor');
+      setDrawerOpen(false);
+    },
+    [flushPendingSaves]
   );
 
   const handleOpenNoteByTitle = useCallback(
     async (title: string) => {
-      const existing = notes.find((n) => n.title.toLowerCase() === title.trim().toLowerCase());
+      const cleanTitle = title.trim();
+      const existing = notes.find((n) => n.title.toLowerCase() === cleanTitle.toLowerCase());
       if (existing) {
-        setSelectedNoteId(existing.id);
-        setActiveView('editor');
+        await handleOpenNoteById(existing.id);
         return;
       }
-      await createNote({ title: title.trim(), body: `# ${title.trim()}\n\n` });
+      const shouldCreate = window.confirm(`"${cleanTitle}" does not exist yet. Create this note now?`);
+      if (shouldCreate) {
+        await createNote({ title: cleanTitle, body: `# ${cleanTitle}\n\n` });
+      }
     },
-    [notes, createNote]
+    [notes, handleOpenNoteById, createNote]
+  );
+
+  const handleCreateSubPage = useCallback(
+    async (parent: Note) => {
+      await createNote({
+        title: 'Untitled Sub-page',
+        notebook: parent.notebook,
+        parentId: parent.id,
+        body: `Parent: [[${parent.title || 'Untitled'}]]\n\n`,
+      });
+    },
+    [createNote]
   );
 
   const handleDeleteNote = useCallback(
     async (note: Note) => {
+      pendingSavesRef.current.delete(note.id);
       await deleteNoteAndFiles(note);
       setNotes((prev) => prev.filter((n) => n.id !== note.id));
       if (selectedNoteId === note.id) {
@@ -230,20 +336,22 @@ export function App() {
     const targetNote = notes.find((n) => n.id === targetId);
     try {
       const att = await saveAttachmentFile(targetId, file, file.name, 'image');
+      const now = new Date().toISOString();
       if (targetNote) {
-        await persistNote({
+        await persistNoteNow({
           ...targetNote,
           attachments: [...targetNote.attachments, att],
-          updated: new Date().toISOString(),
+          updated: now,
+          updatedAt: now,
         });
       } else {
-        // Newly created note may not yet be in state closure
         const latest = (await loadAllNotes()).find((n) => n.id === targetId);
         if (latest) {
-          await persistNote({
+          await persistNoteNow({
             ...latest,
             attachments: [...latest.attachments, att],
-            updated: new Date().toISOString(),
+            updated: now,
+            updatedAt: now,
           });
         }
       }
@@ -288,15 +396,17 @@ export function App() {
           `voice-${Date.now().toString(36)}.${ext}`,
           'audio'
         );
+        const now = new Date().toISOString();
         setNotes((prev) => {
           const found = prev.find((n) => n.id === targetId);
           if (!found) return prev;
           const updated: Note = {
             ...found,
             attachments: [...found.attachments, att],
-            updated: new Date().toISOString(),
+            updated: now,
+            updatedAt: now,
           };
-          saveNote(updated);
+          void saveNote(updated);
           return prev.map((n) => (n.id === targetId ? updated : n));
         });
         setIsRecording(false);
@@ -319,6 +429,27 @@ export function App() {
     }
   };
 
+  // Recursive nested page tree renderer for the drawer sidebar
+  const renderPageTree = (parentId: string | null, depth = 0): React.ReactNode => {
+    if (depth > 4) return null;
+    const children = getChildNotes(notes, parentId);
+    return children.map((n) => (
+      <div key={n.id}>
+        <button
+          className={`drawer-item${activeView === 'editor' && selectedNoteId === n.id ? ' active' : ''}`}
+          style={{ paddingLeft: 10 + depth * 14 }}
+          onClick={() => void handleOpenNoteById(n.id)}
+        >
+          <FileText size={14} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {n.title || 'Untitled'}
+          </span>
+        </button>
+        {renderPageTree(n.id, depth + 1)}
+      </div>
+    ));
+  };
+
   const filterTitle =
     filter.kind === 'all'
       ? 'All Notes'
@@ -329,6 +460,7 @@ export function App() {
       : `#${filter.name}`;
 
   const selectFilter = (next: FilterMode) => {
+    void flushPendingSaves();
     setFilter(next);
     setActiveView('notes');
     setDrawerOpen(false);
@@ -376,6 +508,7 @@ export function App() {
           <button
             className={`drawer-item${activeView === 'graph' ? ' active' : ''}`}
             onClick={() => {
+              void flushPendingSaves();
               setActiveView('graph');
               setDrawerOpen(false);
             }}
@@ -397,6 +530,9 @@ export function App() {
               <Folder size={16} /> {name} <span className="drawer-count">{count}</span>
             </button>
           ))}
+
+          <div className="drawer-section-title">Pages</div>
+          {renderPageTree(null)}
 
           {tags.length > 0 && (
             <>
@@ -478,7 +614,10 @@ export function App() {
 
           <button
             className={`icon-btn${activeView === 'graph' ? ' active' : ''}`}
-            onClick={() => setActiveView((v) => (v === 'graph' ? 'notes' : 'graph'))}
+            onClick={() => {
+              void flushPendingSaves();
+              setActiveView((v) => (v === 'graph' ? 'notes' : 'graph'));
+            }}
             title="Knowledge Graph View"
             aria-label="Knowledge Graph View"
           >
@@ -510,19 +649,23 @@ export function App() {
           <GraphView
             notes={notes}
             theme={settings.theme}
-            onSelectNote={(id) => {
-              setSelectedNoteId(id);
-              setActiveView('editor');
-            }}
+            onSelectNote={(id) => void handleOpenNoteById(id)}
           />
         ) : activeView === 'editor' && selectedNote ? (
           <BlockEditor
             note={selectedNote}
             allNotes={notes}
-            onChange={persistNote}
-            onBack={() => setActiveView('notes')}
+            backlinks={selectedBacklinks}
+            saveState={saveState}
+            onChange={schedulePersistNote}
+            onBack={() => {
+              void flushPendingSaves();
+              setActiveView('notes');
+            }}
             onDelete={handleDeleteNote}
-            onOpenNoteByTitle={handleOpenNoteByTitle}
+            onOpenNoteById={(id) => void handleOpenNoteById(id)}
+            onOpenNoteByTitle={(title) => void handleOpenNoteByTitle(title)}
+            onCreateSubPage={(parent) => void handleCreateSubPage(parent)}
             onAttachImage={() => triggerImagePick(selectedNote.id)}
             onStartVoice={() => startVoiceRecording(selectedNote.id)}
           />
@@ -557,11 +700,8 @@ export function App() {
             {listLayout === 'table' ? (
               <DatabaseView
                 notes={filteredNotes}
-                onOpenNote={(n) => {
-                  setSelectedNoteId(n.id);
-                  setActiveView('editor');
-                }}
-                onUpdateNote={persistNote}
+                onOpenNote={(n) => void handleOpenNoteById(n.id)}
+                onUpdateNote={schedulePersistNote}
               />
             ) : filteredNotes.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '48px 16px', color: 'var(--fg-muted)' }}>
@@ -569,36 +709,36 @@ export function App() {
               </div>
             ) : (
               <div className="notes-grid">
-                {filteredNotes.map((note) => (
-                  <button
-                    key={note.id}
-                    className="note-card"
-                    onClick={() => {
-                      setSelectedNoteId(note.id);
-                      setActiveView('editor');
-                    }}
-                  >
-                    <div className="note-card-head">
-                      <span className="note-card-title">{note.title || 'Untitled'}</span>
-                      {note.pinned && <Pin size={14} color="var(--accent-2)" />}
-                    </div>
-                    <div className="note-card-excerpt">
-                      {note.body.replace(/^#+\s*/gm, '').replace(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g, '$1') ||
-                        'Empty note...'}
-                    </div>
-                    <div className="note-card-meta">
-                      <span className="notebook-badge">{note.notebook}</span>
-                      {note.tags.slice(0, 3).map((t) => (
-                        <span key={t} className="tag-chip">
-                          #{t}
-                        </span>
-                      ))}
-                      {note.attachments.length > 0 && (
-                        <span style={{ marginLeft: 'auto' }}>{note.attachments.length} file(s)</span>
-                      )}
-                    </div>
-                  </button>
-                ))}
+                {filteredNotes.map((note) => {
+                  const effTags = getEffectiveTags(note);
+                  return (
+                    <button
+                      key={note.id}
+                      className="note-card"
+                      onClick={() => void handleOpenNoteById(note.id)}
+                    >
+                      <div className="note-card-head">
+                        <span className="note-card-title">{note.title || 'Untitled'}</span>
+                        {note.pinned && <Pin size={14} color="var(--accent-2)" />}
+                      </div>
+                      <div className="note-card-excerpt">
+                        {note.body.replace(/^#+\s*/gm, '').replace(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g, '$1') ||
+                          'Empty note...'}
+                      </div>
+                      <div className="note-card-meta">
+                        <span className="notebook-badge">{note.notebook}</span>
+                        {effTags.slice(0, 3).map((t) => (
+                          <span key={t} className="tag-chip">
+                            #{t}
+                          </span>
+                        ))}
+                        {note.attachments.length > 0 && (
+                          <span style={{ marginLeft: 'auto' }}>{note.attachments.length} file(s)</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

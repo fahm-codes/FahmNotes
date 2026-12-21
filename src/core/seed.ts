@@ -8,6 +8,7 @@ export function createSeedNotes(): Note[] {
     {
       id: 'welcome-fahmnotes',
       title: 'Welcome to FahmNotes',
+      parentId: null,
       notebook: 'Getting Started',
       tags: ['welcome', 'fahmworld', 'guide'],
       pinned: true,
@@ -15,6 +16,7 @@ export function createSeedNotes(): Note[] {
       dueDate: '',
       created: ts,
       updated: ts,
+      updatedAt: ts,
       attachments: [],
       body: `# Welcome to FahmNotes
 
@@ -22,9 +24,9 @@ export function createSeedNotes(): Note[] {
 
 ## Try These Right Now
 - [x] Matte black splash screen & Dark / Light toggle
-- [ ] Type \`/\` anywhere to open **Slash Commands** (\`/h1\`, \`/todo\`, \`/code\`, \`/callout\`, \`/quote\`, \`/divider\`, \`/table\`)
+- [ ] Type \`/\` anywhere to open **Slash Commands** (\`/h1\`, \`/bullet\`, \`/numbered\`, \`/todo\`, \`/code\`, \`/callout\`, \`/quote\`, \`/divider\`, \`/table\`)
 - [ ] Type \`[[\` to link to another note with live autocomplete
-- [ ] Open the **Graph View** from the menu drawer to explore your notes
+- [ ] Use inline #hybrid tags anywhere inside your notes
 
 ## Connected Notes
 - See [[FahmNotes Roadmap]] for your notebook Database/Table view
@@ -38,6 +40,7 @@ Every note is stored privately on-device as pure Markdown (\`.md\`) with YAML fr
     {
       id: 'fahmnotes-roadmap',
       title: 'FahmNotes Roadmap',
+      parentId: null,
       notebook: 'Projects',
       tags: ['roadmap', 'v1', 'tasks'],
       pinned: true,
@@ -45,6 +48,7 @@ Every note is stored privately on-device as pure Markdown (\`.md\`) with YAML fr
       dueDate: '2026-12-30',
       created: ts,
       updated: ts,
+      updatedAt: ts,
       attachments: [],
       body: `# FahmNotes v1.0 Roadmap
 
@@ -60,6 +64,7 @@ Related: [[Welcome to FahmNotes]] and [[Knowledge Graph Tips]].`,
     {
       id: 'slash-commands-guide',
       title: 'Slash Commands Guide',
+      parentId: 'welcome-fahmnotes',
       notebook: 'Getting Started',
       tags: ['guide', 'markdown', 'editor'],
       pinned: false,
@@ -67,6 +72,7 @@ Related: [[Welcome to FahmNotes]] and [[Knowledge Graph Tips]].`,
       dueDate: '',
       created: ts,
       updated: ts,
+      updatedAt: ts,
       attachments: [],
       body: `# Slash Commands Guide
 
@@ -75,6 +81,7 @@ Type \`/\` on a line to insert any Notion-style block:
 | Command | Block |
 | --- | --- |
 | /h1 /h2 /h3 | Headings |
+| /bullet /numbered | Bullet & numbered lists |
 | /todo | Interactive checkbox |
 | /code | Syntax-styled code block |
 | /callout | Highlighted note callout |
@@ -95,6 +102,7 @@ Back to [[Welcome to FahmNotes]].`,
     {
       id: 'knowledge-graph-tips',
       title: 'Knowledge Graph Tips',
+      parentId: 'fahmnotes-roadmap',
       notebook: 'Projects',
       tags: ['obsidian', 'graph', 'wikilinks'],
       pinned: false,
@@ -102,6 +110,7 @@ Back to [[Welcome to FahmNotes]].`,
       dueDate: '2027-01-05',
       created: ts,
       updated: ts,
+      updatedAt: ts,
       attachments: [],
       body: `# Knowledge Graph Tips
 
@@ -109,7 +118,7 @@ Back to [[Welcome to FahmNotes]].`,
 
 FahmNotes automatically:
 1. Shows **autocomplete suggestions** while you type \`[[\`
-2. Builds a **Backlinks** section at the bottom of every target note
+2. Builds a **Backlinks** index for every target note
 3. Draws an interactive **2D Knowledge Graph** where you can pan, zoom, drag, and tap any node to open it.
 
 Also review [[Slash Commands Guide]].`,

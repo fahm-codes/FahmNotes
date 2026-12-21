@@ -1,9 +1,11 @@
-import type { Note, NoteAttachment, SlashCommandItem, TaskStatus } from './types.ts';
+import type { Note, NoteAttachment, ParsedBlock, SlashCommandItem, TaskStatus } from './types.ts';
 
 export const SLASH_COMMANDS: SlashCommandItem[] = [
   { id: 'h1', trigger: '/h1', label: 'Heading 1', description: 'Large section heading', snippet: '# ' },
   { id: 'h2', trigger: '/h2', label: 'Heading 2', description: 'Medium section heading', snippet: '## ' },
   { id: 'h3', trigger: '/h3', label: 'Heading 3', description: 'Small section heading', snippet: '### ' },
+  { id: 'bullet', trigger: '/bullet', label: 'Bullet List', description: 'Unordered list item', snippet: '- ' },
+  { id: 'numbered', trigger: '/numbered', label: 'Numbered List', description: 'Ordered list item', snippet: '1. ' },
   { id: 'todo', trigger: '/todo', label: 'To-do Checklist', description: 'Interactive checkbox item', snippet: '- [ ] ' },
   {
     id: 'code',
@@ -45,6 +47,7 @@ export function sanitizeYamlValue(value: string): string {
 }
 
 export function serializeNoteMarkdown(note: Note): string {
+  const updatedAt = note.updatedAt || note.updated || new Date().toISOString();
   const tagsYaml =
     note.tags.length > 0
       ? `[${note.tags.map((t) => sanitizeYamlValue(t)).join(', ')}]`
@@ -65,10 +68,12 @@ export function serializeNoteMarkdown(note: Note): string {
     '---',
     `id: ${sanitizeYamlValue(note.id)}`,
     `title: ${sanitizeYamlValue(note.title)}`,
+    `parentId: ${note.parentId ? sanitizeYamlValue(note.parentId) : 'null'}`,
     `notebook: ${sanitizeYamlValue(note.notebook)}`,
     `tags: ${tagsYaml}`,
     `created: ${sanitizeYamlValue(note.created)}`,
-    `updated: ${sanitizeYamlValue(note.updated)}`,
+    `updatedAt: ${sanitizeYamlValue(updatedAt)}`,
+    `updated: ${sanitizeYamlValue(updatedAt)}`,
     `pinned: ${note.pinned ? 'true' : 'false'}`,
     `status: ${sanitizeYamlValue(note.status)}`,
     `dueDate: ${sanitizeYamlValue(note.dueDate)}`,
@@ -116,10 +121,11 @@ export function parseNoteMarkdown(markdown: string, fallbackId = 'note'): Note {
   const normalized = markdown.replace(/\r\n/g, '\n');
 
   let title = 'Untitled';
+  let parentId: string | null = null;
   let notebook = 'Inbox';
   let tags: string[] = [];
   let created = now;
-  let updated = now;
+  let updatedAt = now;
   let pinned = false;
   let status: TaskStatus = 'Todo';
   let dueDate = '';
@@ -178,6 +184,11 @@ export function parseNoteMarkdown(markdown: string, fallbackId = 'note'): Note {
         case 'title':
           title = unquoteYaml(rawVal) || 'Untitled';
           break;
+        case 'parentId': {
+          const v = unquoteYaml(rawVal).trim();
+          parentId = !v || v === 'null' ? null : v;
+          break;
+        }
         case 'notebook':
           notebook = unquoteYaml(rawVal) || 'Inbox';
           break;
@@ -187,8 +198,9 @@ export function parseNoteMarkdown(markdown: string, fallbackId = 'note'): Note {
         case 'created':
           created = unquoteYaml(rawVal) || now;
           break;
+        case 'updatedAt':
         case 'updated':
-          updated = unquoteYaml(rawVal) || now;
+          updatedAt = unquoteYaml(rawVal) || now;
           break;
         case 'pinned':
           pinned = rawVal.trim().toLowerCase() === 'true';
@@ -209,7 +221,132 @@ export function parseNoteMarkdown(markdown: string, fallbackId = 'note'): Note {
     flushAtt();
   }
 
-  return { id, title, notebook, tags, body, created, updated, pinned, status, dueDate, attachments };
+  return {
+    id,
+    title,
+    parentId,
+    notebook,
+    tags,
+    body,
+    created,
+    updated: updatedAt,
+    updatedAt,
+    pinned,
+    status,
+    dueDate,
+    attachments,
+  };
+}
+
+/** Parse Markdown body into Notion-style structured blocks. */
+export function parseBlocks(body: string): ParsedBlock[] {
+  const lines = body.replace(/\r\n/g, '\n').split('\n');
+  const blocks: ParsedBlock[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (trimmed.startsWith('```')) {
+      const lang = trimmed.slice(3).trim() || 'code';
+      const start = i;
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      blocks.push({ type: 'code', lineIndex: start, lang, text: codeLines.join('\n') });
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith('|') && i + 1 < lines.length && /^\|[\s:|-]+\|/.test(lines[i + 1].trim())) {
+      const start = i;
+      const headers = trimmed
+        .split('|')
+        .slice(1, -1)
+        .map((c) => c.trim());
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        rows.push(
+          lines[i]
+            .trim()
+            .split('|')
+            .slice(1, -1)
+            .map((c) => c.trim())
+        );
+        i++;
+      }
+      blocks.push({ type: 'table', lineIndex: start, text: '', headers, rows });
+      continue;
+    }
+
+    if (/^---+$/.test(trimmed)) {
+      blocks.push({ type: 'divider', lineIndex: i, text: '' });
+      i++;
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,3})\s+(.*)$/);
+    if (heading) {
+      blocks.push({ type: 'heading', lineIndex: i, level: heading[1].length, text: heading[2] });
+      i++;
+      continue;
+    }
+
+    const callout = line.match(/^>\s*\[!([A-Z]+)\]\s*(.*)$/);
+    if (callout) {
+      blocks.push({ type: 'callout', lineIndex: i, calloutType: callout[1], text: callout[2] });
+      i++;
+      continue;
+    }
+
+    if (line.startsWith('> ')) {
+      blocks.push({ type: 'quote', lineIndex: i, text: line.slice(2) });
+      i++;
+      continue;
+    }
+
+    const todoMatch = line.match(/^\s*[-*]\s+\[([ xX])\]\s*(.*)$/);
+    if (todoMatch) {
+      blocks.push({
+        type: 'todo',
+        lineIndex: i,
+        checked: todoMatch[1].toLowerCase() === 'x',
+        text: todoMatch[2],
+      });
+      i++;
+      continue;
+    }
+
+    const bulletMatch = line.match(/^\s*[-*]\s+(.*)$/);
+    if (bulletMatch) {
+      blocks.push({ type: 'bullet', lineIndex: i, text: bulletMatch[1] });
+      i++;
+      continue;
+    }
+
+    const numberedMatch = line.match(/^\s*(\d+)\.\s+(.*)$/);
+    if (numberedMatch) {
+      blocks.push({ type: 'numbered', lineIndex: i, order: parseInt(numberedMatch[1], 10), text: numberedMatch[2] });
+      i++;
+      continue;
+    }
+
+    if (!trimmed) {
+      blocks.push({ type: 'empty', lineIndex: i, text: '' });
+      i++;
+      continue;
+    }
+
+    blocks.push({ type: 'paragraph', lineIndex: i, text: line });
+    i++;
+  }
+
+  return blocks;
 }
 
 /** Extract unique wikilink targets from markdown body (`[[Target]]` or `[[Target|Alias]]`). */
@@ -224,24 +361,98 @@ export function extractWikilinks(body: string): string[] {
   return Array.from(links);
 }
 
-/** Compute backlinks: all other notes whose body contains [[note.title]] (case-insensitive). */
-export function computeBacklinks(targetNote: Note, allNotes: Note[]): Note[] {
-  const targetTitle = targetNote.title.trim().toLowerCase();
-  if (!targetTitle) return [];
-  return allNotes.filter((other) => {
-    if (other.id === targetNote.id) return false;
-    const links = extractWikilinks(other.body);
-    return links.some((l) => l.toLowerCase() === targetTitle);
-  });
+/** Automatically extract inline #tags from body, ignoring code blocks, inline code, and headings. */
+export function extractInlineTags(body: string): string[] {
+  const withoutFenced = body.replace(/```[\s\S]*?```/g, '');
+  const withoutInlineCode = withoutFenced.replace(/`[^`\n]+`/g, '');
+  const regex = /(?:^|[\s(])#([a-zA-Z][a-zA-Z0-9_-]*)/g;
+  const found = new Set<string>();
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(withoutInlineCode)) !== null) {
+    found.add(match[1].toLowerCase());
+  }
+  return Array.from(found);
 }
 
-/** Global instant full-text search across title, body, notebook, and tags. */
+/** Combined frontmatter tags + auto-extracted inline #tags (deduplicated). */
+export function getEffectiveTags(note: Pick<Note, 'tags' | 'body'>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const t of [...note.tags, ...extractInlineTags(note.body)]) {
+    const clean = t.trim().replace(/^#/, '').toLowerCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+/** Build an O(1) backlinks index keyed by lowercase target note title. */
+export function buildBacklinksIndex(notes: Note[]): Map<string, Note[]> {
+  const index = new Map<string, Note[]>();
+  for (const note of notes) {
+    const links = extractWikilinks(note.body);
+    for (const rawTarget of links) {
+      const key = rawTarget.toLowerCase();
+      if (key === note.title.trim().toLowerCase()) continue;
+      const bucket = index.get(key) ?? [];
+      if (!bucket.some((n) => n.id === note.id)) {
+        bucket.push(note);
+      }
+      index.set(key, bucket);
+    }
+  }
+  return index;
+}
+
+/** Compute backlinks: all other notes whose body contains [[note.title]] (case-insensitive). */
+export function computeBacklinks(targetNote: Note, allNotes: Note[]): Note[] {
+  const key = targetNote.title.trim().toLowerCase();
+  if (!key) return [];
+  return buildBacklinksIndex(allNotes).get(key) ?? [];
+}
+
+/** Hierarchy helper: returns direct child notes of parentId (or root notes when null). */
+export function getChildNotes(notes: Note[], parentId: string | null): Note[] {
+  const validIds = new Set(notes.map((n) => n.id));
+  return notes
+    .filter((n) => {
+      if (parentId === null) {
+        return !n.parentId || !validIds.has(n.parentId) || n.parentId === n.id;
+      }
+      return n.parentId === parentId && n.id !== parentId;
+    })
+    .sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return a.title.localeCompare(b.title);
+    });
+}
+
+/** Hierarchy helper: prevents circular parentId assignments when nesting notes. */
+export function wouldCreateCycle(notes: Note[], noteId: string, candidateParentId: string | null): boolean {
+  if (!candidateParentId) return false;
+  if (candidateParentId === noteId) return true;
+  const byId = new Map(notes.map((n) => [n.id, n]));
+  let curr: string | null = candidateParentId;
+  const visited = new Set<string>();
+  while (curr) {
+    if (curr === noteId) return true;
+    if (visited.has(curr)) return true;
+    visited.add(curr);
+    curr = byId.get(curr)?.parentId ?? null;
+  }
+  return false;
+}
+
+/** Global instant full-text search across title, body, notebook, frontmatter tags, and inline #tags. */
 export function searchNotes(notes: Note[], query: string): Note[] {
   const q = query.trim().toLowerCase();
   if (!q) return notes;
   const terms = q.split(/\s+/).filter(Boolean);
   return notes.filter((n) => {
-    const haystack = `${n.title}\n${n.notebook}\n${n.tags.join(' ')}\n${n.body}`.toLowerCase();
+    const effTags = getEffectiveTags(n).map((t) => `#${t} ${t}`).join(' ');
+    const haystack = `${n.title}\n${n.notebook}\n${effTags}\n${n.body}`.toLowerCase();
     return terms.every((t) => haystack.includes(t));
   });
 }
