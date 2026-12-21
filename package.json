@@ -1,0 +1,33 @@
+{
+  "name": "fahmnotes",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Offline-first 3-in-1 note-taking app combining Notion, Evernote, and Obsidian.",
+  "author": "Md Fahmid Hasan Sunny (fahm-codes)",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "build": "tsc && vite build",
+    "preview": "vite preview --port 4173",
+    "test": "node --experimental-strip-types tests/core.test.ts",
+    "cap:sync": "cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/filesystem": "^6.0.2",
+    "jszip": "^3.10.1",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/cli": "^6.2.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}

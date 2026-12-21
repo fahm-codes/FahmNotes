@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">FahmNotes</string>
+    <string name="title_activity_main">FahmNotes</string>
+    <string name="package_name">com.fahmworld.fahmnotes</string>
+    <string name="custom_url_scheme">com.fahmworld.fahmnotes</string>
+</resources>
