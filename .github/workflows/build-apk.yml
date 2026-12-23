@@ -37,7 +37,14 @@ jobs:
         run: flutter pub get
 
       - name: Analyze code
-        run: flutter analyze --no-fatal-infos
+        run: |
+          flutter analyze --no-fatal-infos > analyze.log 2>&1 || {
+            cat analyze.log
+            while IFS= read -r line; do
+              echo "::error::$line"
+            done < <(grep -E "^\s*(error|warning) -" analyze.log || tail -n 15 analyze.log)
+            exit 1
+          }
 
       - name: Run unit tests
         run: flutter test
