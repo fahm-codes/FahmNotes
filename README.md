@@ -4,6 +4,12 @@ A pure, local-first, offline-ready **Native Android** note-taking app built with
 
 Built by **Md Fahmid Hasan Sunny (fahm-codes)**.
 
+## Download APK
+
+- **Latest Release:** [GitHub Releases (Latest)](https://github.com/fahm-codes/FahmNotes/releases/latest)
+- **Latest CI Build Artifact (`FahmNotes-main.apk`):** [Download from GitHub Actions Run #4](https://github.com/fahm-codes/FahmNotes/actions/runs/51304245268)
+- **All Builds:** [GitHub Actions](https://github.com/fahm-codes/FahmNotes/actions)
+
 ## Highlights
 
 - **Zero Dummy Data:** Clean empty state on first launch with a prominent `+ New Note` button.
