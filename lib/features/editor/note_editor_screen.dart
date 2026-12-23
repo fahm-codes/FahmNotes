@@ -21,6 +21,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   late TextEditingController _titleCtrl;
   late TextEditingController _folderCtrl;
   late TextEditingController _bodyCtrl;
+  late VaultController _vault;
   bool _previewMode = false;
   bool _backlinksExpanded = true;
 
@@ -33,7 +34,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   @override
   void initState() {
     super.initState();
-    final note = context.read<VaultController>().findById(widget.noteId);
+    _vault = context.read<VaultController>();
+    final note = _vault.findById(widget.noteId);
     _titleCtrl = TextEditingController(text: note?.title ?? '');
     _folderCtrl = TextEditingController(text: note?.folder ?? 'General');
     _bodyCtrl = TextEditingController(text: note?.body ?? '');
@@ -41,7 +43,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
 
   @override
   void dispose() {
-    context.read<VaultController>().flushPendingSaves();
+    _vault.flushPendingSaves();
     _titleCtrl.dispose();
     _folderCtrl.dispose();
     _bodyCtrl.dispose();
